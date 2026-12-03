@@ -25,7 +25,8 @@ else:
     qdrant = QdrantClient(host="localhost",port=6333)
 
 llm = ChatGroq(
-    model = "llama-3.3-70b-versatile",
+    # llama-3.3-70b-versatile is no longer available on Groq; override with GROQ_MODEL
+    model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
     api_key = os.getenv("GROQ_API_KEY"),
     temperature = 0.3,
     streaming = True,

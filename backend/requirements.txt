@@ -6,10 +6,10 @@ langgraph
 langchain-groq
 langchain-community
 langchain-core
+langchain-text-splitters
 yt-dlp
-youtube-transcript-api
 cohere
-qdrant-client
+qdrant-client>=1.19
 sse-starlette
 httpx
 pydantic

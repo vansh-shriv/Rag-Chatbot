@@ -1,137 +1,120 @@
 # This file will do two things
-# 1. Pull the transcript using youtube-transcript-api
-# 2. Pull metadata ( views , likes , duration , upload date , etc) using yt-dlp
+# 1. Pull the transcript using the Supadata transcript API
+#    (YouTube blocks transcript requests from cloud servers such as Render,
+#    so we go through a hosted API instead of scraping YouTube directly)
+# 2. Pull metadata ( views , likes , duration , upload date , etc) using
+#    YouTube Data API v3, or yt-dlp when no API key is set (local dev only)
 
 import yt_dlp 
 import httpx
 import os
-from youtube_transcript_api import YouTubeTranscriptApi
-from youtube_transcript_api._errors import NoTranscriptFound, TranscriptsDisabled
-from youtube_transcript_api.proxies import WebshareProxyConfig
+import re
+import time
 from urllib.parse import urlparse , parse_qs
 from dotenv import load_dotenv
 
 load_dotenv()
-proxy_url = os.getenv("WEBSHARE_PROXY_URL")
-proxy_username = os.getenv("WEBSHARE_PROXY_USERNAME")
-proxy_password = os.getenv("WEBSHARE_PROXY_PASSWORD")
+
+SUPADATA_BASE_URL = "https://api.supadata.ai/v1"
+# native = only existing captions, auto = captions or AI-generated fallback
+SUPADATA_MODE = os.getenv("SUPADATA_MODE", "auto")
+SUPADATA_POLL_INTERVAL = 2      # seconds between async job polls
+SUPADATA_POLL_TIMEOUT = 180     # give up on an async job after this many seconds
 
 # Extracts video ID from any Youtube URL format
 def extract_video_id(url:str)->str:
     parsed = urlparse(url)
     if parsed.hostname in ("youtu.be",):
         return parsed.path[1:]
-    if parsed.hostname in ("www.youtube.com","youtube.com"):
+    if parsed.hostname in ("www.youtube.com","youtube.com","m.youtube.com"):
         if parsed.path == "/watch":
             return parse_qs(parsed.query)["v"][0]
         if parsed.path.startswith("/shorts/"):
-            return parsed.path.split("/shorts/")[1]
+            return parsed.path.split("/shorts/")[1].split("/")[0]
     raise ValueError(f"Could not extract video ID from URL:{url}")
 
-# Return list of segments [{text,start,duration}]
+def _supadata_error(resp: httpx.Response) -> str:
+    try:
+        body = resp.json()
+        return f"{body.get('error', resp.status_code)}: {body.get('message', '')} {body.get('details', '')}".strip()
+    except Exception:
+        return f"HTTP {resp.status_code}: {resp.text[:200]}"
+
+# Return list of segments [{text,start,duration}] (start/duration in seconds)
 def get_transcript(video_id: str)-> list[dict]:
-    api_key = os.getenv("YOUTUBE_API_KEY")
+    api_key = os.getenv("SUPADATA_API_KEY")
+    if not api_key:
+        raise ValueError("SUPADATA_API_KEY is not set - cannot fetch YouTube transcript")
 
-    # --- Primary: Official captions via timedtext API ---
-    if api_key:
-        try:
-            return get_transcript_via_api(video_id, api_key)
-        except Exception as e:
-            print(f"[YouTube] API transcript failed: {e}, trying fallback...")
-
-    return get_transcript_via_scraper(video_id)
-
-def get_transcript_via_api(video_id: str, api_key: str) -> list[dict]:
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/124.0.0.0 Safari/537.36"
-        ),
-        "Accept-Language": "en-US,en;q=0.9",
-        "Accept": "*/*",
-        "Referer": f"https://www.youtube.com/watch?v={video_id}",
+    headers = {"x-api-key": api_key}
+    params = {
+        "url": f"https://www.youtube.com/watch?v={video_id}",
+        "lang": "en",          # falls back to the first available language
+        "text": "false",
+        "mode": SUPADATA_MODE,
     }
 
-    # Direct call — no proxy, no youtube-transcript-api
-    timedtext_url = (
-        f"https://www.youtube.com/api/timedtext"
-        f"?v={video_id}&lang=en&fmt=json3&xorb=2&xobt=3&xovt=3"
-    )
+    with httpx.Client(headers=headers, timeout=60) as client:
+        resp = client.get(f"{SUPADATA_BASE_URL}/transcript", params=params)
 
-    # Use a clean httpx client with no proxy env vars
-    with httpx.Client(
-        headers=headers,
-        follow_redirects=True,
-        timeout=15,
-        trust_env=False,   # ← ignore ALL proxy env vars
-    ) as client:
-        resp = client.get(timedtext_url)
+        # 202 = transcript is being generated asynchronously, poll the job
+        if resp.status_code == 202:
+            job_id = resp.json().get("jobId")
+            print(f"[YouTube] Supadata job {job_id} started, polling...")
+            deadline = time.time() + SUPADATA_POLL_TIMEOUT
+            while True:
+                if time.time() > deadline:
+                    raise ValueError(f"Transcript job {job_id} timed out")
+                time.sleep(SUPADATA_POLL_INTERVAL)
+                job = client.get(f"{SUPADATA_BASE_URL}/transcript/{job_id}")
+                if job.status_code != 200:
+                    raise ValueError(f"Transcript job failed: {_supadata_error(job)}")
+                data = job.json()
+                status = data.get("status")
+                if status == "completed":
+                    break
+                if status in ("failed", "error"):
+                    raise ValueError(f"Transcript job failed: {data.get('error') or data}")
+        elif resp.status_code == 200:
+            data = resp.json()
+        else:
+            raise ValueError(f"Could not fetch transcript for {video_id}: {_supadata_error(resp)}")
 
-    if resp.status_code != 200:
-        raise ValueError(f"Timedtext returned {resp.status_code}")
-
-    if not resp.text or resp.text.strip() == "":
-        raise ValueError("Timedtext returned empty response")
-
-    data = resp.json()
-    events = data.get("events", [])
+    content = data.get("content") or []
+    if isinstance(content, str):
+        content = [{"text": content, "offset": 0, "duration": 0}]
 
     segments = []
-    for event in events:
-        segs = event.get("segs", [])
-        start = event.get("tStartMs", 0) / 1000
-        duration = event.get("dDurationMs", 0) / 1000
-        text = "".join(s.get("utf8", "") for s in segs).strip()
-        if text and text != "\n":
-            segments.append({
-                "text": text,
-                "start": round(start, 2),
-                "duration": round(duration, 2),
-            })
+    for chunk in content:
+        text = (chunk.get("text") or "").strip()
+        if not text:
+            continue
+        segments.append({
+            "text": text,
+            "start": round(chunk.get("offset", 0) / 1000, 2),       # ms -> s
+            "duration": round(chunk.get("duration", 0) / 1000, 2),  # ms -> s
+        })
 
     if not segments:
-        raise ValueError("No segments parsed from timedtext")
+        raise ValueError(f"No transcript available for video: {video_id}")
 
-    print(f"[YouTube] Got {len(segments)} transcript segments via timedtext")
+    print(f"[YouTube] Got {len(segments)} transcript segments via Supadata (lang={data.get('lang')})")
     return segments
 
-def get_transcript_via_scraper(video_id: str) -> list[dict]:
-    if proxy_username and proxy_password:
-        ytt_api = YouTubeTranscriptApi(
-            proxy_config=WebshareProxyConfig(
-                proxy_username=proxy_username,
-                proxy_password=proxy_password,
-                filter_ip_locations=["in", "us", "gb"],
-            )
-        )
-    else:
-        ytt_api = YouTubeTranscriptApi()
-
-    try:
-        transcript_list = ytt_api.list(video_id)
-        try:
-            transcript = transcript_list.find_manually_created_transcript(["en"])
-        except NoTranscriptFound:
-            transcript = transcript_list.find_generated_transcript(["en"])
-
-        fetched = transcript.fetch()
-        return [
-            {"text": s.text, "start": s.start, "duration": s.duration}
-            for s in fetched
-        ]
-    except TranscriptsDisabled:
-        raise ValueError(f"Transcripts disabled for: {video_id}")
-    except Exception as e:
-        raise ValueError(f"Could not fetch transcript: {str(e)}")
-
+# Converts ISO 8601 duration (e.g. PT1H2M3S) to seconds
+def parse_iso_duration(value: str) -> int:
+    m = re.fullmatch(r"P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", value or "")
+    if not m:
+        return 0
+    days, hours, minutes, seconds = (int(x) if x else 0 for x in m.groups())
+    return days * 86400 + hours * 3600 + minutes * 60 + seconds
 
 
 # help to get real data through YouTube Data API v3
 def get_yt_api_stats(video_id: str, api_key:str)->dict:
     url = (
         f"https://www.googleapis.com/youtube/v3/videos"
-        f"?part=statistics,snippet&id={video_id}&key={api_key}"
+        f"?part=statistics,snippet,contentDetails&id={video_id}&key={api_key}"
     )
     resp = httpx.get(url,timeout=10)
     data = resp.json()
@@ -141,6 +124,7 @@ def get_yt_api_stats(video_id: str, api_key:str)->dict:
     
     stats = data["items"][0]["statistics"]
     snippet = data["items"][0]["snippet"]
+    content_details = data["items"][0].get("contentDetails",{})
 
     return {
         "views": int(stats.get("viewCount",0)),
@@ -152,6 +136,7 @@ def get_yt_api_stats(video_id: str, api_key:str)->dict:
         "hashtags":snippet.get("tags",[]),
         "description":snippet.get("description","")[:500],
         "thumbnail":snippet.get("thumbnails",{}).get("high",{}).get("url",""),
+        "duration": parse_iso_duration(content_details.get("duration","")),
     }
 
 
@@ -161,9 +146,6 @@ def get_metadata(url:str)->dict:
         "quiet":True,
         "skip_download":True,
     }
-    if proxy_url:
-        ydl_opts["proxy"] = proxy_url
-        print("[YouTube] Using proxy for yt-dlp metadata")
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url,download=False)
@@ -202,12 +184,8 @@ def extract_youtube(url:str)->dict:
     api_key = os.getenv("YOUTUBE_API_KEY")
     if api_key:
         print("[YouTube] Using YouTube Data Api v3 for stats")
-        stats = get_yt_api_stats(video_id,api_key)
-        ydl_opts = {"quiet":True,"skip_download":True}
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url,download=False)
-        stats["duration"]=info.get("duration",0)
-        metadata = stats
+        # yt-dlp is not used here: YouTube blocks it from cloud servers
+        metadata = get_yt_api_stats(video_id,api_key)
     else:
         print("[YouTube] Using yt-dlp (likes/comments may be 0)")
         metadata = get_metadata(url)
