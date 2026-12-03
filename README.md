@@ -198,8 +198,8 @@ Open **http://localhost:5173**
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/ingest` | `{ video_a_url, video_b_url }` (any YouTube/Instagram mix) → runs the full pipeline, returns platform + metadata for both. Legacy `{ youtube_url, instagram_url }` is still accepted. Returns 400 for unsupported or identical links |
-| POST | `/chat` | `{ query, thread_id }` → SSE stream of `token`, `sources`, `done` (or `error`) events |
+| POST | `/ingest` | `{ video_a_url, video_b_url, session_id }` (any YouTube/Instagram mix) → runs the full pipeline, returns platform + metadata for both. Legacy `{ youtube_url, instagram_url }` is still accepted. Returns 400 for unsupported or identical links |
+| POST | `/chat` | `{ query, thread_id }` (pass the ingest `session_id`) → SSE stream of `token`, `sources`, `done` (or `error`) events |
 | GET | `/metadata` | Metadata of the last ingested pair |
 | GET | `/health` | Health check |
 
@@ -224,15 +224,14 @@ Check each provider's current pricing page for exact numbers.
 **What breaks at 10,000 users**
 - Ingestion is synchronous inside the request — move it to a queue (Celery/RQ + Redis) and poll for status
 - `MemorySaver` and `/metadata` live in process memory — move to a persistent checkpointer (Postgres/Redis)
-- All users share one `video_chunks` collection keyed only by `A`/`B` — namespace by session or user
 - Apify and Supadata rate limits become the bottleneck — negotiate volume tiers or cache by video ID
 
 ---
 
 ## Known limitations and trade-offs
 
-- **Shared index:** chunks are labelled only `A` / `B`, so two people ingesting at the same time overwrite each
-  other. Fine for a demo; needs per-session namespacing for real multi-user use.
+- **Session isolation:** each comparison gets its own session ID (also used as the chat thread), so concurrent
+  users never see or overwrite each other's videos. Sessions expire after 24 hours and are cleaned up on the next ingest.
 - **In-memory state:** chat memory and `/metadata` reset whenever the Render instance restarts or sleeps.
 - **Instagram vs Instagram is the thinnest comparison:** both sides are caption-only, so there's far less
   material to retrieve than with YouTube transcripts.

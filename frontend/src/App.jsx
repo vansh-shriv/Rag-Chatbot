@@ -15,6 +15,10 @@ async function readError(res) {
   }
 }
 
+const newSessionId = () =>
+  globalThis.crypto?.randomUUID?.() ??
+  `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+
 export default function App() {
   const [result, setResult]   = useState(null)
   const [loading, setLoading] = useState(false)
@@ -26,16 +30,18 @@ export default function App() {
     setUrls({ a, b })
     setLoading(true)
     setError("")
+    // one id per comparison: isolates these videos from other users in the vector DB
+    // and doubles as the chat thread id, so chat memory is fresh for every new pair
+    const sessionId = newSessionId()
     try {
       const res = await fetch(`${API}/ingest`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ video_a_url: a, video_b_url: b }),
+        body: JSON.stringify({ video_a_url: a, video_b_url: b, session_id: sessionId }),
       })
       if (!res.ok) throw new Error(await readError(res))
       setResult(await res.json())
-      // fresh conversation memory for every new pair of videos
-      setThreadId(`thread-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
+      setThreadId(sessionId)
     } catch (e) {
       setError(
         e instanceof TypeError
