@@ -3,6 +3,7 @@ from dotenv import load_dotenv
 from langchain_groq import ChatGroq
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import StateGraph , END
 from langgraph.checkpoint.memory import MemorySaver
 from qdrant_client import QdrantClient
@@ -39,7 +40,7 @@ class AgentState(TypedDict):
     sources:list
 
 # it will embed query , search qdrant and return context string + sources list 
-def retrieve(query:str,video_label:str=None)->tuple[str,list]:
+def retrieve(query:str,video_label:str=None,session_id:str="default")->tuple[str,list]:
     query_vector = embed_query(query)
 
     labels_to_fetch = (
@@ -55,12 +56,11 @@ def retrieve(query:str,video_label:str=None)->tuple[str,list]:
             collection_name = COLLECTION_NAME,
             query = query_vector,
             limit = TOP_K,
+            # only this session's chunks - other users' videos are never retrieved
             query_filter = Filter(
                 must = [
-                    FieldCondition(
-                        key = "video_label",
-                        match = MatchValue(value=label)
-                    )
+                    FieldCondition(key = "session_id", match = MatchValue(value=session_id)),
+                    FieldCondition(key = "video_label", match = MatchValue(value=label)),
                 ]
             ),
             with_payload = True,
@@ -135,10 +135,12 @@ Context retrieved from video database:
 """
 
 # it will retrieve relevant chunks based on latest user message.
-def retrieval_node(state:AgentState)-> AgentState:
+def retrieval_node(state:AgentState, config:RunnableConfig)-> AgentState:
     last_message = state["messages"][-1].content
     video_filter = detect_video_filter(last_message)
-    context,sources = retrieve(last_message,video_label=video_filter)
+    # the chat thread_id doubles as the session id the videos were ingested under
+    session_id = config.get("configurable", {}).get("thread_id", "default")
+    context,sources = retrieve(last_message,video_label=video_filter,session_id=session_id)
     return {
         "messages":[],
         "context":context,

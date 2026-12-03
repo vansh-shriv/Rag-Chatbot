@@ -4,7 +4,7 @@ import uuid
 from fastapi import FastAPI , HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sse_starlette.sse import EventSourceResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 from ingest import ingest_videos, detect_platform
 from rag_agent import chat_stream,graph
@@ -31,6 +31,8 @@ class IngestRequest(BaseModel):
     # Any mix of YouTube / Instagram links
     video_a_url: str | None = None
     video_b_url: str | None = None
+    # Isolates this comparison from other users; reuse it as thread_id when chatting
+    session_id: str = Field(default="default", min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     # Legacy field names (YouTube vs Instagram) - still accepted
     youtube_url: str | None = None
     instagram_url: str | None = None
@@ -70,10 +72,12 @@ async def ingest(request:IngestRequest):
         print(f"[API] Video A ({platform_a}): {url_a}")
         print(f"[API] Video B ({platform_b}): {url_b}")
 
-        result = ingest_videos(url_a, url_b)
+        result = ingest_videos(url_a, url_b, session_id=request.session_id)
 
-        video_metadata_store["A"]=result["video_a"]["metadata"]
-        video_metadata_store["B"]=result["video_b"]["metadata"]
+        video_metadata_store[request.session_id] = {
+            "A": result["video_a"]["metadata"],
+            "B": result["video_b"]["metadata"],
+        }
 
         return {
             "success" :True,
@@ -123,12 +127,13 @@ async def chat(request: ChatRequest):
     return EventSourceResponse(event_generator())
 
 @app.get("/metadata")
-def get_metadata():
-    if not video_metadata_store:
-        raise HTTPException(status_code = 404,detail = "No vides ingested yet")
+def get_metadata(session_id: str = "default"):
+    stored = video_metadata_store.get(session_id)
+    if not stored:
+        raise HTTPException(status_code = 404,detail = "No videos ingested for this session")
     return {
-        "video_a":video_metadata_store.get("A",{}),
-        "video_b":video_metadata_store.get("B",{}),
+        "video_a":stored.get("A",{}),
+        "video_b":stored.get("B",{}),
     }
 
 @app.get("/health")
