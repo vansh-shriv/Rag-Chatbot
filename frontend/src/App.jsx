@@ -19,18 +19,18 @@ export default function App() {
   const [result, setResult]   = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError]     = useState("")
-  const [urls, setUrls]       = useState({ youtube: "", instagram: "" })
+  const [urls, setUrls]       = useState({ a: "", b: "" })
   const [threadId, setThreadId] = useState(null)
 
-  const handleIngest = async (youtube, instagram) => {
-    setUrls({ youtube, instagram })
+  const handleIngest = async (a, b) => {
+    setUrls({ a, b })
     setLoading(true)
     setError("")
     try {
       const res = await fetch(`${API}/ingest`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ youtube_url: youtube, instagram_url: instagram }),
+        body: JSON.stringify({ video_a_url: a, video_b_url: b }),
       })
       if (!res.ok) throw new Error(await readError(res))
       setResult(await res.json())
@@ -73,8 +73,8 @@ export default function App() {
 
       {result ? (
         <main className="workspace">
-          <VideoCard label="A" source="youtube" data={result.video_a} maxRate={maxRate} leading={leader === "A"} />
-          <VideoCard label="B" source="instagram" data={result.video_b} maxRate={maxRate} leading={leader === "B"} />
+          <VideoCard label="A" source={result.video_a.source} data={result.video_a} maxRate={maxRate} leading={leader === "A"} />
+          <VideoCard label="B" source={result.video_b.source} data={result.video_b} maxRate={maxRate} leading={leader === "B"} />
           <ChatPanel key={threadId} threadId={threadId} />
         </main>
       ) : (
@@ -82,8 +82,8 @@ export default function App() {
           <div className="landing-inner">
             <h1>Compare two videos.</h1>
             <p className="lede">
-              Paste a YouTube video and an Instagram Reel. Both get transcribed and indexed
-              so you can ask why one performs better than the other.
+              Paste any two YouTube videos or Instagram Reels — same platform or one of each.
+              Both get transcribed and indexed so you can ask why one performs better.
             </p>
             <IngestForm
               initial={urls}
