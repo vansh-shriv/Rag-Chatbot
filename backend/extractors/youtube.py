@@ -165,7 +165,7 @@ def get_metadata(url:str)->dict:
     }
 
 # return transcript and metadata combined
-def extract_youtube(url:str)->dict:
+def extract_youtube(url:str, label:str="A")->dict:
     video_id = extract_video_id(url)
     print(f"[YouTube] Extracting video_id: {video_id}")
 
@@ -198,7 +198,7 @@ def extract_youtube(url:str)->dict:
     )
 
     return {
-        "video_id":"A",
+        "video_id":label,
         "source":"youtube",
         "url":url,
         "yt_video_id":video_id,

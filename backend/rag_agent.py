@@ -14,6 +14,7 @@ import operator
 load_dotenv()
 
 COLLECTION_NAME = "video_chunks"
+PLATFORM_NAMES = {"youtube": "YouTube", "instagram": "Instagram Reel"}
 TOP_K = 5
 qdrant_url = os.getenv("QDRANT_URL")
 qdrant_api_key = os.getenv("QDRANT_API_KEY")
@@ -72,6 +73,8 @@ def retrieve(query:str,video_label:str=None)->tuple[str,list]:
             text = p.get("text", "")
             title = p.get("title", "Unknown")
             creator = p.get("creator", "Unknown")
+            source = p.get("source", "")
+            platform = PLATFORM_NAMES.get(source, source or "Unknown")
             engagement = p.get("engagement_rate", 0)
             views = p.get("views", 0)
             likes = p.get("likes", 0)
@@ -79,6 +82,7 @@ def retrieve(query:str,video_label:str=None)->tuple[str,list]:
 
             context_parts.append(
                 f"[Source: Video {lbl},Chunk {chunk_idx}]\n"
+                f"Platform: {platform}\n"
                 f"Title: {title}\n"
                 f"Creator: {creator}\n"
                 f"Views: {views} | Likes: {likes} | Comments: {comments} | Engagement: {engagement}%\n"
@@ -112,16 +116,19 @@ def detect_video_filter(query:str)->str|None:
 SYSTEM_PROMPT = """
 You are an expert social media analytics assistant helping creators understand their video performance.
 
-You have retrieval access to TWO videos:
-- Video A: YouTube video
-- Video B: Instagram Reel
+You have retrieval access to TWO videos, labelled Video A and Video B.
+They can be any mix of YouTube videos and Instagram Reels (both from the same platform,
+or one of each). Each chunk's header states its platform — never assume a video's
+platform from its label.
 
 IMPORTANT RULES:
 1. Engagement rate, views, likes, and comments are in EVERY chunk's metadata header — always read them
 2. ALWAYS cite sources as [Video A, Chunk N] or [Video B, Chunk N]
 3. NEVER say data is unavailable if it appears in the context headers below
 4. When comparing, explicitly state both videos' numbers side by side
-5. Base improvement suggestions on actual transcript content
+5. If the videos are on different platforms, account for platform norms (Reels are short-form,
+   YouTube videos are often longer); if they're on the same platform, compare them directly
+6. Base improvement suggestions on actual transcript content
 
 Context retrieved from video database:
 {context}

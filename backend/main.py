@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sse_starlette.sse import EventSourceResponse
 from pydantic import BaseModel
 from dotenv import load_dotenv
-from ingest import ingest_videos
+from ingest import ingest_videos, detect_platform
 from rag_agent import chat_stream,graph
 
 load_dotenv()
@@ -28,8 +28,17 @@ app.add_middleware(
 )
 
 class IngestRequest(BaseModel):
-    youtube_url:str
-    instagram_url:str
+    # Any mix of YouTube / Instagram links
+    video_a_url: str | None = None
+    video_b_url: str | None = None
+    # Legacy field names (YouTube vs Instagram) - still accepted
+    youtube_url: str | None = None
+    instagram_url: str | None = None
+
+    def urls(self) -> tuple[str, str]:
+        a = (self.video_a_url or self.youtube_url or "").strip()
+        b = (self.video_b_url or self.instagram_url or "").strip()
+        return a, b
 
 class ChatRequest(BaseModel):
     query:str
@@ -44,12 +53,24 @@ def root():
 
 @app.post("/ingest")
 async def ingest(request:IngestRequest):
+    url_a, url_b = request.urls()
+
+    # validate before doing any expensive work
+    if not url_a or not url_b:
+        raise HTTPException(status_code=400, detail="Provide two video links (Video A and Video B)")
+    if url_a.rstrip("/") == url_b.rstrip("/"):
+        raise HTTPException(status_code=400, detail="Video A and Video B are the same link - pick two different videos")
+    try:
+        platform_a, platform_b = detect_platform(url_a), detect_platform(url_b)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     try:
         print(f"\n[API] Ingesting Videos")
-        print(f"[API] YouTube: {request.youtube_url}")
-        print(f"[API] Instagram: {request.instagram_url}")
+        print(f"[API] Video A ({platform_a}): {url_a}")
+        print(f"[API] Video B ({platform_b}): {url_b}")
 
-        result = ingest_videos(request.youtube_url,request.instagram_url)
+        result = ingest_videos(url_a, url_b)
 
         video_metadata_store["A"]=result["video_a"]["metadata"]
         video_metadata_store["B"]=result["video_b"]["metadata"]

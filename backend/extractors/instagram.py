@@ -11,7 +11,7 @@ load_dotenv()
 
 # Extract Insta shortcode from Reel URL
 def extract_shortcode(url:str)->str:
-    match = re.search(r"/(?:reel|p|tv)/([A-Za-z0-9_-]+)",url)
+    match = re.search(r"/(?:reels?|p|tv)/([A-Za-z0-9_-]+)",url)
     if not match:
         raise ValueError(f"Could not extract shortcode from URL:{url}")
     return match.group(1)
@@ -93,7 +93,7 @@ def get_instagram_api_stats(shortcode:str,api_key:str)->dict:
 
 
 # return transcript and metadata combined
-def extract_instagram(url:str)->dict:
+def extract_instagram(url:str, label:str="B")->dict:
     shortcode = extract_shortcode(url)
     print(f"[Instagram] Extracting Shortcode: {shortcode}")
     print(f"[Instagram] Fetching caption + basic info via yt-dlf")
@@ -132,7 +132,7 @@ def extract_instagram(url:str)->dict:
     }
 
     return {
-        "video_id":"B",
+        "video_id":label,
         "source":"instagram",
         "url": url,
         "shortcode":shortcode,

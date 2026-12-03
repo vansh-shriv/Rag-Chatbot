@@ -1,4 +1,5 @@
 import os
+from urllib.parse import urlparse
 from dotenv import load_dotenv
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from qdrant_client import QdrantClient
@@ -122,17 +123,37 @@ def embed_and_store(chunks:list[dict]):
     qdrant.upsert(collection_name=COLLECTION_NAME,points=points)
     print(f"[Ingest] Stored {len(points)} points in Qdrant")
 
-# Master ingestion fucntion
-def ingest_videos(youtube_url:str,instagram_url:str)->dict:
+# Works out which platform a URL belongs to
+def detect_platform(url: str) -> str:
+    url = url.strip()
+    if "://" not in url:
+        url = "https://" + url
+    host = (urlparse(url).hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host in ("youtube.com", "m.youtube.com", "youtu.be", "music.youtube.com"):
+        return "youtube"
+    if host in ("instagram.com", "m.instagram.com"):
+        return "instagram"
+    raise ValueError(f"Unsupported link: {url} - use a YouTube or Instagram URL")
+
+EXTRACTORS = {
+    "youtube": extract_youtube,
+    "instagram": extract_instagram,
+}
+
+# Master ingestion function - any mix of YouTube / Instagram for A and B
+def ingest_videos(url_a: str, url_b: str) -> dict:
     ensure_collection()
-    print("\n[Ingest] Extracting Youtube Video")
-    video_a = extract_youtube(youtube_url)
-    print("\n[Ingest] Extracting Instagram Video")
-    video_b = extract_instagram(instagram_url)
 
-    for video in [video_a,video_b]:
-        label = video["video_id"]
+    videos = {}
+    for label, url in (("A", url_a), ("B", url_b)):
+        platform = detect_platform(url)
+        print(f"\n[Ingest] Extracting Video {label} ({platform})")
+        videos[label] = EXTRACTORS[platform](url, label=label)
 
+    chunk_counts = {}
+    for label, video in videos.items():
         video["metadata"]["source"] = video["source"]
         video["metadata"]["url"] = video["url"]
 
@@ -143,26 +164,19 @@ def ingest_videos(youtube_url:str,instagram_url:str)->dict:
             video["metadata"]
         )
         embed_and_store(chunks)
-    
+        chunk_counts[label] = len(chunks)
+
     print("\n[Ingest] Completed")
 
-    return {
-        "video_a":{
-            "label": "A",
-            "source":"youtube",
-            "url":youtube_url,
-            "metadata":video_a["metadata"],
-            "chunks_stored":len(video_a["transcript_text"]),
-        },
-        "video_b":{
-            "label": "B",
-            "source":"instagram",
-            "url":instagram_url,
-            "metadata":video_b["metadata"],
-            "chunks_stored":len(video_b["transcript_text"]),
+    def summary(label):
+        video = videos[label]
+        return {
+            "label": label,
+            "source": video["source"],
+            "url": video["url"],
+            "yt_video_id": video.get("yt_video_id"),
+            "metadata": video["metadata"],
+            "chunks_stored": chunk_counts[label],
         }
-    }
 
-
-
-
+    return {"video_a": summary("A"), "video_b": summary("B")}
